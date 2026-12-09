@@ -1,15 +1,12 @@
-from __future__ import annotations
-
-from typing import TYPE_CHECKING
-
-from selenium.common.exceptions import ElementClickInterceptedException, NoSuchElementException
+from selenium.common.exceptions import (
+    ElementClickInterceptedException,
+    NoSuchElementException,
+)
 from selenium.webdriver.common.by import By
+lazy from selenium.webdriver.remote.webelement import WebElement
 
 from .utils import remove_tags, wait_for
-
-if TYPE_CHECKING:
-    from selenium.webdriver.remote.webelement import WebElement
-    from .driver import SeleniumDriver
+lazy from .driver import SeleniumDriver
 
 
 class SeleniumElement:
@@ -37,12 +34,13 @@ class SeleniumElement:
 
     def find_child_by_css(self, css_selector: str, timeout: int = 10) -> SeleniumElement | None:
         found = self.all_children_by_css(css_selector, timeout=timeout)
-        assert len(found) <= 1, f"Found {len(found)} children searching for '{css_selector}' on element: {str(self)}"
+        assert len(found) <= 1, f"Found {len(found)} children searching " \
+                                f"for '{css_selector}' on element '{self!s}'"
         return found[0] if found else None
 
     def find_child_by_xpath(self, xpath: str, timeout: int = 10) -> SeleniumElement | None:
         found = self.all_children_by_xpath(xpath, timeout=timeout)
-        assert len(found) <= 1, f"Found {len(found)} children searching for {xpath}"
+        assert len(found) <= 1, f"Found {len(found)} children searching for {xpath} on element '{self!s}'"
         return found[0] if found else None
 
     def all_children_by_css(self, css_selector: str, timeout: int = 10) -> list[SeleniumElement]:
@@ -88,11 +86,11 @@ class SeleniumElement:
         return self.all_children_by_css(css_selector, timeout=timeout)
 
     def text(self) -> str:
-        text = self.webelement.get_attribute("innerHTML") or ""
+        text = self.webelement.get_attribute("innerHTML") or ""  # pyright: ignore[reportUnknownMemberType]
         return remove_tags(text).strip()
 
     def attr(self, attribute_name: str) -> str | None:
-        return self.webelement.get_attribute(attribute_name)
+        return self.webelement.get_attribute(attribute_name)  # pyright: ignore[reportUnknownMemberType]
 
     def is_displayed(self) -> bool:
         return self.webelement.is_displayed()
@@ -118,7 +116,7 @@ class SeleniumElement:
         }
         return s + '>';
         """
-        return self.driver.raw_driver.execute_script(script, self.webelement)
+        return self.driver.execute_script(script, self.webelement)
 
     def __str__(self) -> str:
         id = self.attr("id")
@@ -131,8 +129,11 @@ class SeleniumElement:
     def __repr__(self) -> str:
         return str(self)
 
-    def __eq__(self, value) -> bool:
-        return isinstance(value, SeleniumElement) and self.webelement == value.webelement
+    def __eq__(self, value: object) -> bool:
+        if isinstance(value, SeleniumElement):
+            assert value.webelement is not None
+            return self.webelement == value.webelement  # pyright: ignore[reportUnknownVariableType]
+        return False
 
     def __hash__(self) -> int:
         return hash(self.webelement)

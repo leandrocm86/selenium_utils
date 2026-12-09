@@ -1,30 +1,27 @@
-from __future__ import annotations
-
 import base64
 import fcntl
-import shutil
-import tempfile
-import subprocess
 import re
+import shutil
+import subprocess
+import tempfile
 import time
-from bs4 import BeautifulSoup
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, TYPE_CHECKING
+from types import TracebackType
+from typing import Any
 
 import undetected_chromedriver as uc
-from xvfbwrapper import Xvfb
-
+from bs4 import BeautifulSoup
 from selenium.common.exceptions import NoSuchElementException
 from selenium.webdriver.common.alert import Alert
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.print_page_options import PrintOptions
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
+from xvfbwrapper import Xvfb
 
+from .element import SeleniumElement
 from .utils import wait_for
-
-if TYPE_CHECKING:
-    from .element import SeleniumElement
 
 
 class SeleniumDriver:
@@ -57,11 +54,11 @@ class SeleniumDriver:
         # Perfil exclusivo por execução: um perfil compartilhado é travado pelo Chrome
         # e impede execuções paralelas.
         self.profile_dir = tempfile.mkdtemp(prefix="selenium_profile_")
-        self.raw_driver = None
+        self.raw_driver: uc.Chrome | None = None
         try:
             # O undetected_chromedriver baixa/patcheia um chromedriver compartilhado;
             # serializa apenas a inicialização para evitar corrida entre processos.
-            with open("/tmp/selenium_utils_uc_init.lock", "w") as lock:
+            with open("/tmp/selenium_utils_uc_init.lock", "w") as lock:  # nosec: B108
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 self.raw_driver = uc.Chrome(options=options, version_main=chrome_version,
                                             user_data_dir=self.profile_dir)
@@ -74,7 +71,7 @@ class SeleniumDriver:
         self.logfunc("Starting Selenium driver")
 
         if download_path:
-            self.raw_driver.execute_cdp_cmd(
+            self.execute_cdp_cmd(
                 "Page.setDownloadBehavior",
                 {
                     "behavior": "allow",
@@ -108,12 +105,13 @@ class SeleniumDriver:
         options.add_argument("--ignore-certificate-errors")
         options.add_argument("--disable-crash-reporter")
         options.add_argument("--kiosk-printing")
-        options.add_argument("--disable-features=OptimizationGuideModelDownloading,OptimizationHints,AutofillServerCommunication,Translate,OptimizationGuide,BackForwardCache,BackForwardCacheMemoryControls")
+        options.add_argument("--disable-features=OptimizationGuideModelDownloading,"
+                             "OptimizationHints,AutofillServerCommunication,Translate,OptimizationGuide,"
+                             "BackForwardCache,BackForwardCacheMemoryControls")
 
-        #options.add_argument("--disable-gpu") -> desnecessario atualmente
-        #options.add_argument("--disable-software-rasterizer")
+        # necessário em Chrome recentes p/ permitir swiftshader fora de contextos "seguros"
+        options.add_argument("--enable-unsafe-swiftshader")
         options.add_argument("--use-gl=swiftshader")
-        options.add_argument("--enable-unsafe-swiftshader")  # necessário em Chrome recentes p/ permitir swiftshader fora de contextos "seguros"
         options.add_argument("--use-angle=swiftshader")
 
         # === LOGGING PARA VER MOTIVOS DE CRASHES ===
@@ -145,7 +143,7 @@ class SeleniumDriver:
             try:
                 action(prepare(path))
                 self.logfunc(f"Saved error {name}: {path}")
-            except Exception as e:
+            except OSError as e:
                 self.logfunc(f"Failed to save error {name} ({path}): {e!r}")
 
         def save_pdf(p: Path) -> None:
@@ -163,7 +161,9 @@ class SeleniumDriver:
     def __enter__(self):
         return self
 
-    def __exit__(self, exc_type, exc_val, exc_tb):
+    def __exit__(self, exc_type: type[BaseException] | None,
+                 exc_val: BaseException | None,
+                 exc_tb: TracebackType | None):
         try:
             if exc_type is not None and self.raw_driver:
                 self.logfunc(f"Exception inside context manager: {exc_type.__name__}: {exc_val}")
@@ -177,12 +177,12 @@ class SeleniumDriver:
 
     def quit(self):
         self.logfunc("Closing browser driver")
-        self.raw_driver.quit()
+        self.raw().quit()
 
-    def get(self, url: str, timeout=300):
-        self.raw_driver.set_page_load_timeout(timeout)
+    def get(self, url: str, timeout: int = 300):
+        self.raw().set_page_load_timeout(timeout)
         self.logfunc("Retrieving " + url)
-        self.raw_driver.get(url)
+        self.raw().get(url)
 
     def by_css(self, css_selector: str, timeout: int = 10) -> SeleniumElement:
         found = self.find_by_css(css_selector, timeout=timeout)
@@ -248,8 +248,12 @@ class SeleniumDriver:
         css_selector = tag_name
         return self.all_by_css(css_selector, timeout=timeout)
 
+    def raw(self) -> uc.Chrome:
+        assert self.raw_driver, 'No active connection to the browser'
+        return self.raw_driver
+
     def get_alert(self, timeout: int = 10) -> Alert:
-        return WebDriverWait(self.raw_driver, timeout).until(EC.alert_is_present())
+        return WebDriverWait(self.raw(), timeout).until(EC.alert_is_present())
 
     def print_page(self, path: Path | str, width: float, height: float):
         """Saves a page as PDF in the given path.
@@ -258,7 +262,7 @@ class SeleniumDriver:
         print_options = PrintOptions()
         print_options.page_width = width
         print_options.page_height = height
-        pdf_data = self.raw_driver.print_page(print_options=print_options)
+        pdf_data = self.raw().print_page(print_options=print_options)
         with open(path, "wb") as f:
             f.write(base64.b64decode(pdf_data))
 
@@ -271,27 +275,24 @@ class SeleniumDriver:
         self.logfunc(f"Taking screenshot: {path}")
         path = str(path)
 
-        result = self.raw_driver.execute_cdp_cmd("Page.captureScreenshot", {
+        result = self.execute_cdp_cmd("Page.captureScreenshot", {
             "format": "png",
             "captureBeyondViewport": full_page,
         })
-        with open(str(path), "wb") as f:
+        with open(path, "wb") as f:
             f.write(base64.b64decode(result["data"]))
 
     def extract_page_source(self, live: bool = True, pretty: bool = True) -> str:
-        try:
-            source = self.raw_driver.execute_script("return document.documentElement.outerHTML") if live else self.raw_driver.page_source
-            if pretty:
-                source = BeautifulSoup(source, "html.parser").prettify()
-            return source
-        except Exception as e:
-            self.logfunc(f"Failed to extract page source: {e}")
-            return ""
+        var_source = (self.execute_script("return document.documentElement.outerHTML")
+                      if live else self.raw().page_source)
+        if pretty:
+            var_source = BeautifulSoup(var_source, "html.parser").prettify()
+        return var_source
 
     def save_mhtml(self, path: str | Path) -> None:
         """Salva a página completa como MHTML (HTML + todos os recursos em um arquivo)."""
         self.logfunc(f"Saving MHTML snapshot: {path}")
-        result = self.raw_driver.execute_cdp_cmd("Page.captureSnapshot", {"format": "mhtml"})
+        result = self.execute_cdp_cmd("Page.captureSnapshot", {"format": "mhtml"})
         with open(path, "w", encoding="utf-8") as f:
             f.write(result["data"])
 
@@ -299,10 +300,10 @@ class SeleniumDriver:
         self.logfunc(f"Sleeping for {seconds} seconds")
         time.sleep(seconds)
 
-    def execute_script(self, script: str, *args) -> Any:
+    def execute_script(self, script: str, *args: Any) -> Any:
         """Executa um script JavaScript na página atual."""
-        return self.raw_driver.execute_script(script, *args)
+        return self.raw().execute_script(script, *args)  # pyright: ignore[reportUnknownMemberType]
 
-    def execute_cdp_cmd(self, command: str, params: dict) -> Any:
+    def execute_cdp_cmd(self, command: str, params: dict[str, Any]) -> Any:
         """Executa um comando CDP (Chrome DevTools Protocol) na página atual."""
-        return self.raw_driver.execute_cdp_cmd(command, params)
+        return self.raw().execute_cdp_cmd(command, params)  # pyright: ignore[reportUnknownMemberType]
